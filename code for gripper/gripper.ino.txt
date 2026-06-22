@@ -1,0 +1,117 @@
+#define CUSTOM_SETTINGS
+#define INCLUDE_GAMEPAD_MODULE
+#include <DabbleESP32.h>
+#include <Wire.h>
+#include <Adafruit_PWMServoDriver.h>
+
+// --- L298N Motor Pins ---
+const int IN1 = 25; 
+const int IN2 = 26; 
+const int IN3 = 27; 
+const int IN4 = 14; 
+
+// --- PCA9685 Servo Config ---
+Adafruit_PWMServoDriver pwm = Adafruit_PWMServoDriver();
+#define SERVOMIN  125  
+#define SERVOMAX  575  
+
+// --- INDIVIDUAL SERVO LIMITS ---
+// Index:        0 (Tri),  1 (Circ), 2 (Sq),   3 (Cross)
+int minAngles[4] = {60,       50,       50,       0};  // Set minimum travel
+int maxAngles[4] = {120,      130,      130,      180}; // Set maximum travel
+int servoAngles[4] = {90, 90, 90, 90}; 
+
+// --- State Variables ---
+bool reverseMode = false;      
+bool lastSelectState = false;  
+
+void setup() {
+  Serial.begin(115200);
+  Dabble.begin("Sushil_Rover_Final"); 
+  
+  pwm.begin();
+  pwm.setPWMFreq(60);
+
+  // Initialize L298N Pins
+  pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+  
+  Serial.println("System Initialized. L298N Active. Limits applied.");
+  
+  // Set initial safe servo positions
+  for(int i = 0; i < 4; i++) {
+    setServo(i, servoAngles[i]);
+  }
+}
+
+void loop() {
+  Dabble.processInput(); 
+
+  // --- 1. MODE TOGGLE (Select Button) ---
+  bool currentSelectState = GamePad.isSelectPressed();
+  if (currentSelectState && !lastSelectState) {
+    reverseMode = !reverseMode; 
+    Serial.print(">>> MODE SWAP: ");
+    Serial.println(reverseMode ? "DECREASE MODE (-)" : "INCREASE MODE (+)");
+  }
+  lastSelectState = currentSelectState; 
+
+  // --- 2. MOTOR CONTROL (L298N via IN pins) ---
+  float x = GamePad.getXaxisData(); 
+  float y = GamePad.getYaxisData(); 
+  
+  int leftSpeed = (y + x) * 35;  // Multiplier for speed scaling
+  int rightSpeed = (y - x) * 35;
+
+  motorDrive(IN1, IN2, leftSpeed);
+  motorDrive(IN3, IN4, rightSpeed);
+
+  // --- 3. SERVO CONTROL (Shape Buttons) ---
+  int step = reverseMode ? -10 : 10;
+
+  if (GamePad.isTrianglePressed()) updateAngle(0, step, "Triangle"); 
+  if (GamePad.isCirclePressed())   updateAngle(1, step, "Circle"); 
+  if (GamePad.isSquarePressed())   updateAngle(2, step, "Square"); 
+  if (GamePad.isCrossPressed())    updateAngle(3, step, "Cross"); 
+
+  delay(30); 
+}
+
+// L298N Speed/Direction Logic
+void motorDrive(int p1, int p2, int s) {
+  int speed = constrain(abs(s), 0, 255);
+  
+  if (s > 15) { // Forward
+    analogWrite(p1, speed); 
+    analogWrite(p2, 0);
+  }
+  else if (s < -15) { // Reverse
+    analogWrite(p1, 0); 
+    analogWrite(p2, speed);
+  }
+  else { // Full Stop
+    analogWrite(p1, 0); 
+    analogWrite(p2, 0);
+  }
+}
+
+// Servo Logic with Individual Safety Limits
+void updateAngle(int ch, int delta, String btn) {
+  int oldAngle = servoAngles[ch];
+  
+  // Apply individual limits per channel
+  servoAngles[ch] = constrain(servoAngles[ch] + delta, minAngles[ch], maxAngles[ch]);
+  
+  if (oldAngle != servoAngles[ch]) {
+    setServo(ch, servoAngles[ch]);
+    Serial.print("[" + btn + "] Servo " + String(ch) + " -> ");
+    Serial.println(servoAngles[ch]);
+  } else {
+    Serial.println("Warning: Servo " + String(ch) + " at Limit!");
+  }
+}
+
+void setServo(int ch, int angle) {
+  int pulse = map(angle, 0, 180, SERVOMIN, SERVOMAX);
+  pwm.setPWM(ch, 0, pulse);
+}
